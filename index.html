@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Hitster">
+<meta name="theme-color" content="#070a1f">
+<title>My Hitster</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html{background:#070a1f}
+  body{margin:0}
+  body{min-height:100dvh;color:#f4eefc;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;padding:max(28px,env(safe-area-inset-top)) 24px max(18px,env(safe-area-inset-bottom));text-align:center}
+  #bg{position:fixed;inset:0;width:100%;height:100%;z-index:-2}
+  body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(ellipse at center,rgba(7,10,31,.78) 0,rgba(7,10,31,.35) 55%,rgba(7,10,31,0) 100%)}
+  h1{margin:0;font-size:15px;font-weight:500;letter-spacing:.42em;text-transform:uppercase;color:#ff7ab8}
+  main{flex:1;width:100%;max-width:360px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
+  section{width:100%;display:flex;flex-direction:column;align-items:center;gap:18px}
+  [hidden]{display:none!important}
+  p{margin:0;line-height:1.5;color:#d9d1f0}
+  #msg{min-height:20px;max-width:320px;font-size:14px;color:#ff9ccb;overflow-wrap:anywhere}
+  button,a{font:inherit;cursor:pointer}
+  .primary{width:100%;padding:19px;border:0;border-radius:999px;background:#ff5fa8;color:#070a1f;font-size:18px;font-weight:600;letter-spacing:.02em}
+  .primary:active{transform:scale(.98)}
+  .link{background:none;border:0;padding:8px 10px;color:#a9a3d6;font-size:14px;text-decoration:none}
+  .link:active{color:#fff}
+  .row{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 10px}
+  .circle{width:112px;height:112px;border-radius:50%;border:1.5px solid #ff5fa8;background:rgba(7,10,31,.55);color:#ff5fa8;font-size:30px}
+  .mystery{font-size:13px;letter-spacing:.3em;text-transform:uppercase;color:#a9a3d6}
+  input{width:100%;font:inherit;font-size:16px;padding:14px 16px;border-radius:14px;border:1px solid #3a3f80;background:rgba(7,10,31,.7);color:#fff;text-align:center}
+  code{display:block;width:100%;background:rgba(7,10,31,.7);border:1px solid #3a3f80;padding:12px;border-radius:14px;font-size:13px;word-break:break-all;user-select:all}
+  .small{font-size:13px;color:#a9a3d6}
+  video{width:100%;aspect-ratio:1;object-fit:cover;border-radius:28px;border:1.5px solid #4f7cff;background:#000}
+  footer{font-size:10px;color:#6c6aa0;padding-top:12px}
+</style>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<h1>Hitster</h1>
+
+<main>
+  <p id="msg" role="status"></p>
+
+  <section id="setup" hidden>
+    <div id="ownerSetup">
+      <p>Add this exact Redirect URI to your Spotify app:</p>
+      <code id="redirect"></code>
+      <p style="margin-top:16px">Then paste its Client ID:</p>
+      <input id="clientId" placeholder="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div id="guestSetup">
+      <p>Log in with the Spotify account on this phone.<br>Premium is needed.</p>
+      <p class="small" style="margin-top:12px">Seeing "user not registered"? Send the owner of this app the email of your Spotify account, then try again.</p>
+    </div>
+    <button class="primary" id="login">Log in with Spotify</button>
+    <button class="link" id="changeId">I'm the owner: use a different Client ID</button>
+  </section>
+
+  <section id="home" hidden>
+    <button class="primary" id="scan">Scan a card</button>
+    <div class="row">
+      <button class="link" id="share">Share</button>
+      <a class="link" href="spotify:">Open Spotify</a>
+      <button class="link" id="logout">Log out</button>
+    </div>
+  </section>
+
+  <section id="scanner" hidden>
+    <video id="video" playsinline muted></video>
+    <button class="link" id="cancel">Cancel</button>
+  </section>
+
+  <section id="player" hidden>
+    <p class="mystery">Mystery song</p>
+    <button class="circle" id="toggle" aria-label="Pause">❚❚</button>
+    <button class="primary" id="next">Next card</button>
+    <div class="row">
+      <button class="link" id="restart">Play again</button>
+      <a class="link" id="openSong" href="spotify:">Reveal in Spotify</a>
+    </div>
+  </section>
+</main>
+
+<footer>Confidential | © Portal Biotech Limited 2026. All rights reserved.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = 'user-modify-playback-state user-read-playback-state';
+const store = {
+  get: k => { try { return localStorage.getItem('hit_' + k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem('hit_' + k, v); } catch {} },
+  del: k => { try { localStorage.removeItem('hit_' + k); } catch {} }
+};
+let stream = null, current = null, playing = false;
+
+const say = t => $('msg').textContent = t || '';
+const show = id => ['setup','home','scanner','player'].forEach(s => $(s).hidden = s !== id);
+function showSetup() {
+  const known = !!store.get('client');
+  $('ownerSetup').hidden = known;
+  $('guestSetup').hidden = !known;
+  $('changeId').hidden = !known;
+  show('setup');
+}
+const setToggle = () => {
+  $('toggle').textContent = playing ? '❚❚' : '▶';
+  $('toggle').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+};
+
+/* ---------- background: flowing contour lines ---------- */
+function drawBackground() {
+  const c = $('bg'), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const W = innerWidth, H = innerHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  g.fillStyle = '#070a1f'; g.fillRect(0, 0, W, H);
+
+  // smooth field: a few fixed waves (same picture every time)
+  const waves = [[.0062,.0031,1.3,1],[.0027,.0074,4.1,.9],[.0051,-.0049,2.2,.8],[-.0036,.0092,5.4,.55],[.0105,.0018,.7,.4]];
+  const field = (x, y) => waves.reduce((s, [kx, ky, ph, a]) => s + a * Math.sin(kx * x + ky * y + ph), 0);
+
+  const cell = 10, cols = Math.ceil(W / cell) + 1, rows = Math.ceil(H / cell) + 1;
+  const v = new Float32Array(cols * rows);
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) v[j * cols + i] = field(i * cell, j * cell);
+
+  g.lineWidth = 1.1; g.lineCap = 'round';
+  const levels = [-1.9,-1.55,-1.2,-.85,-.5,-.15,.2,.55,.9,1.25,1.6,1.95];
+  const lerp = (a, b, t) => (t - a) / (b - a);
+  for (const t of levels) {
+    g.strokeStyle = t < 0 ? 'rgba(79,124,255,.55)' : 'rgba(255,111,181,.55)';
+    g.beginPath();
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+      const tl = v[j*cols+i], tr = v[j*cols+i+1], br = v[(j+1)*cols+i+1], bl = v[(j+1)*cols+i];
+      const k = (tl>t?8:0)|(tr>t?4:0)|(br>t?2:0)|(bl>t?1:0);
+      if (k === 0 || k === 15) continue;
+      const x = i * cell, y = j * cell;
+      const P = {
+        T: [x + lerp(tl, tr, t) * cell, y],
+        R: [x + cell, y + lerp(tr, br, t) * cell],
+        B: [x + lerp(bl, br, t) * cell, y + cell],
+        L: [x, y + lerp(tl, bl, t) * cell]
+      };
+      const S = {1:['L','B'],2:['B','R'],3:['L','R'],4:['T','R'],5:['T','L','B','R'],6:['T','B'],7:['T','L'],
+                 8:['T','L'],9:['T','B'],10:['T','R','L','B'],11:['T','R'],12:['L','R'],13:['B','R'],14:['L','B']}[k];
+      for (let s = 0; s < S.length; s += 2) { g.moveTo(...P[S[s]]); g.lineTo(...P[S[s+1]]); }
+    }
+    g.stroke();
+  }
+}
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(drawBackground, 150); });
+drawBackground();
+
+/* ---------- Spotify ---------- */
+function parseTrack(text) {
+  const m = String(text).trim().match(/(?:^spotify:track:|^(?:https?:\/\/)?open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?track\/)([A-Za-z0-9]{22})(?![A-Za-z0-9])/i);
+  return m ? 'spotify:track:' + m[1] : null;
+}
+
+const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+
+async function login() {
+  const id = $('clientId').value.trim();
+  if (!id) return say('Paste your Client ID first.');
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(64)));
+  const state = b64(crypto.getRandomValues(new Uint8Array(16)));
+  store.set('client', id); store.set('verifier', verifier); store.set('state', state);
+  const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: id, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
+    state, code_challenge_method: 'S256', code_challenge: challenge
+  });
+}
+
+async function token(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', body: new URLSearchParams({ client_id: store.get('client'), ...params })
+  });
+  const d = await r.json();
+  if (!r.ok) {
+    if (d.error === 'invalid_grant') logout();
+    throw new Error(d.error_description || 'Login failed. Please try again.');
+  }
+  store.set('access', d.access_token);
+  store.set('expires', Date.now() + (d.expires_in - 60) * 1000);
+  if (d.refresh_token) store.set('refresh', d.refresh_token);
+}
+
+async function api(path, method = 'GET', body) {
+  if (Date.now() > Number(store.get('expires')))
+    await token({ grant_type: 'refresh_token', refresh_token: store.get('refresh') });
+  const r = await fetch('https://api.spotify.com/v1/me/player' + path, {
+    method, headers: { Authorization: 'Bearer ' + store.get('access'), 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body)
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch {}
+  if (r.status === 403) throw new Error('Spotify says this account is not allowed to use the app yet. Ask the app owner to add your Spotify email, then try again. (Spotify Premium is also required.)');
+  if (!r.ok) throw new Error(`Spotify ${r.status}: ${data?.error?.message || text || 'request failed'}`);
+  return data;
+}
+
+async function device() {
+  const list = ((await api('/devices'))?.devices || []).filter(d => !d.is_restricted);
+  const d = list.find(d => d.is_active) || list.find(d => d.type === 'Smartphone') || list[0];
+  if (!d) throw new Error('No Spotify device found. Open Spotify, play any song for a second, then come back.');
+  return d.id;
+}
+
+async function play() {
+  say('Starting…');
+  try {
+    await api('/play?device_id=' + encodeURIComponent(await device()), 'PUT', { uris: [current], position_ms: 0 });
+    playing = true; say('');
+  } catch (e) { playing = false; say(e.message); }
+  setToggle();
+}
+
+async function toggle() {
+  try {
+    await api(playing ? '/pause' : '/play', 'PUT');
+    playing = !playing; say('');
+  } catch (e) { say(e.message); }
+  setToggle();
+}
+
+function stopCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null;
+}
+
+async function scan() {
+  say('');
+  if (playing) { api('/pause', 'PUT').catch(() => {}); playing = false; }
+  if (!window.jsQR) return say('QR reader did not load. Check your connection and reload.');
+  show('scanner');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+  } catch { show('home'); return say('Camera blocked. Allow camera access for this site.'); }
+  if ($('scanner').hidden) return stopCamera();
+  const v = $('video'); v.srcObject = stream; await v.play();
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const mine = stream;
+  (function tick() {
+    if (stream !== mine) return;
+    if (v.videoWidth) {
+      canvas.width = v.videoWidth; canvas.height = v.videoHeight;
+      ctx.drawImage(v, 0, 0);
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const code = jsQR(img.data, img.width, img.height);
+      if (code?.data) return found(code.data);
+    }
+    requestAnimationFrame(tick);
+  })();
+}
+
+function found(text) {
+  stopCamera();
+  current = parseTrack(text);
+  if (!current) { show('home'); return say('Not a Spotify track link. The card contains: ' + text); }
+  $('openSong').href = current;
+  show('player'); play();
+}
+
+async function share() {
+  const link = REDIRECT + '?c=' + encodeURIComponent(store.get('client') || '');
+  const text = 'Play my Hitster cards with this link: ' + link;
+  try {
+    if (navigator.share) return await navigator.share({ title: 'My Hitster', text, url: link });
+    await navigator.clipboard.writeText(link);
+    say('Link copied. Send it to your family.');
+  } catch { say('Copy this link: ' + link); }
+}
+
+function logout() {
+  ['access','refresh','expires'].forEach(store.del);
+  stopCamera(); showSetup();
+}
+
+$('login').onclick = login;
+$('scan').onclick = scan;
+$('next').onclick = scan;
+$('toggle').onclick = toggle;
+$('restart').onclick = play;
+$('cancel').onclick = () => { stopCamera(); show('home'); };
+$('logout').onclick = logout;
+$('share').onclick = share;
+$('changeId').onclick = () => { store.del('client'); $('clientId').value = ''; showSetup(); };
+
+(async function init() {
+  $('redirect').textContent = REDIRECT;
+  const q = new URLSearchParams(location.search);
+  const shared = (q.get('c') || '').trim();
+  if (/^[A-Za-z0-9]{20,40}$/.test(shared)) store.set('client', shared);
+  $('clientId').value = store.get('client') || '';
+  if (location.search) history.replaceState(null, '', REDIRECT);
+  if (q.has('code') || q.has('error')) {
+    try {
+      if (q.get('error')) throw new Error('Spotify login: ' + q.get('error'));
+      if (q.get('state') !== store.get('state')) throw new Error('Login expired. Try again.');
+      await token({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, code_verifier: store.get('verifier') });
+    } catch (e) { say(e.message); }
+  }
+  if (store.get('refresh')) show('home'); else showSetup();
+})();
+</script>
+</body>
+</html>
